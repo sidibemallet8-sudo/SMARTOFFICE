@@ -9,7 +9,8 @@ import uuid
 
 from fastapi import status
 import httpx
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.auth.interfaces import AuthenticatedUser
@@ -171,32 +172,75 @@ class GoogleMeetExternalService:
                 "Paramètre OAuth 'state' manquant.",
             )
 
+        now = utc_now()
+        claim_stmt = (
+            update(MeetOAuthState)
+            .where(
+                MeetOAuthState.state_token == clean_state,
+                MeetOAuthState.provider == "google",
+                MeetOAuthState.used_at.is_(None),
+                MeetOAuthState.expires_at > now,
+            )
+            .values(used_at=now)
+        )
+        try:
+            claim_result = db.execute(claim_stmt)
+            if claim_result.rowcount != 1:
+                db.rollback()
+                existing = db.scalar(
+                    select(MeetOAuthState).where(
+                        MeetOAuthState.state_token == clean_state,
+                        MeetOAuthState.provider == "google",
+                    )
+                )
+                if existing is None:
+                    raise SmartMeetError(
+                        status.HTTP_400_BAD_REQUEST,
+                        "Paramètre OAuth 'state' inconnu ou invalide.",
+                    )
+                if existing.used_at is not None:
+                    raise SmartMeetError(
+                        status.HTTP_400_BAD_REQUEST,
+                        "Paramètre OAuth 'state' déjà utilisé (rejeu refusé).",
+                    )
+                raise SmartMeetError(
+                    status.HTTP_400_BAD_REQUEST,
+                    "Session OAuth Google expirée. Veuillez relancer la connexion.",
+                )
+
+            db.commit()
+        except DBAPIError as exc:
+            db.rollback()
+            sqlstate = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+            if sqlstate in {"40001", "40P01"}:
+                existing = db.scalar(
+                    select(MeetOAuthState).where(
+                        MeetOAuthState.state_token == clean_state,
+                        MeetOAuthState.provider == "google",
+                    )
+                )
+                if existing is not None and existing.used_at is not None:
+                    raise SmartMeetError(
+                        status.HTTP_400_BAD_REQUEST,
+                        "Paramètre OAuth 'state' déjà utilisé (conflit de sérialisation PostgreSQL).",
+                    ) from exc
+                raise SmartMeetError(
+                    status.HTTP_409_CONFLICT,
+                    "Conflit de sérialisation concurrent lors de la validation OAuth. Veuillez relancer la connexion.",
+                ) from exc
+            raise
+
         state_row = db.scalar(
             select(MeetOAuthState).where(
                 MeetOAuthState.state_token == clean_state,
                 MeetOAuthState.provider == "google",
             )
         )
-        now = utc_now()
         if state_row is None:
             raise SmartMeetError(
                 status.HTTP_400_BAD_REQUEST,
-                "Paramètre OAuth 'state' inconnu ou invalide.",
+                "Paramètre OAuth 'state' introuvable après consommation.",
             )
-        if state_row.used_at is not None:
-            raise SmartMeetError(
-                status.HTTP_400_BAD_REQUEST,
-                "Paramètre OAuth 'state' déjà utilisé (rejeu refusé).",
-            )
-        state_exp = _ensure_utc(state_row.expires_at)
-        if state_exp is None or state_exp <= now:
-            raise SmartMeetError(
-                status.HTTP_400_BAD_REQUEST,
-                "Session OAuth Google expirée. Veuillez relancer la connexion.",
-            )
-
-        state_row.used_at = now
-        db.commit()
 
         return_to = _validate_frontend_return_url(state_row.return_to, self._settings)
 

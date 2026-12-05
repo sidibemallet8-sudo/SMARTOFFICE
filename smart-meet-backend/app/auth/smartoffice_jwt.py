@@ -330,35 +330,35 @@ class SmartOfficeJwtAuthProvider(AuthContextProvider):
 
     async def authenticate_token(self, token: str) -> AuthenticatedUser:
         key, algorithms = self._resolve_verification_key()
-        issuers = [
-            item.strip()
-            for item in self._settings.smartoffice_jwt_issuer.split(",")
-            if item.strip()
-        ]
-        audiences = [
-            item.strip()
-            for item in self._settings.smartoffice_jwt_audience.split(",")
-            if item.strip()
-        ]
+        is_central = self._settings.auth_mode == "central_jwt"
+        raw_iss = self._settings.smartoffice_jwt_issuer or ""
+        raw_aud = self._settings.smartoffice_jwt_audience or ""
+        issuers = [item.strip() for item in raw_iss.split(",") if item.strip()]
+        audiences = [item.strip() for item in raw_aud.split(",") if item.strip()]
 
+        if is_central and (not issuers or not audiences):
+            raise SmartMeetError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Configuration JWT centrale incomplète : SMARTOFFICE_JWT_ISSUER et SMARTOFFICE_JWT_AUDIENCE sont obligatoires en mode central_jwt.",
+            )
+
+        required_claims = ["sub", "exp", "iss", "aud"] if is_central else ["sub", "exp"]
         decode_kwargs: dict[str, Any] = {
             "algorithms": algorithms,
             "leeway": self._settings.smartoffice_jwt_leeway_seconds,
             "options": {
-                "require": ["sub", "exp"],
+                "require": required_claims,
                 "verify_signature": True,
                 "verify_exp": True,
                 "verify_nbf": True,
                 "verify_iat": True,
-                "verify_iss": self._settings.auth_mode == "central_jwt" and bool(issuers),
-                "verify_aud": self._settings.auth_mode == "central_jwt" and bool(audiences),
+                "verify_iss": is_central,
+                "verify_aud": is_central,
             },
         }
-        if self._settings.auth_mode == "central_jwt":
-            if issuers:
-                decode_kwargs["issuer"] = issuers[0] if len(issuers) == 1 else issuers
-            if audiences:
-                decode_kwargs["audience"] = audiences[0] if len(audiences) == 1 else audiences
+        if is_central:
+            decode_kwargs["issuer"] = issuers[0] if len(issuers) == 1 else issuers
+            decode_kwargs["audience"] = audiences[0] if len(audiences) == 1 else audiences
 
         try:
             claims = jwt.decode(token, key, **decode_kwargs)

@@ -12,12 +12,12 @@ Configurer les variables suivantes dans l'environnement de production :
 - `ALLOW_DEV_AUTH=false`
 - `SMARTOFFICE_JWT_ALGORITHM` (`HS256`, `RS256` ou `ES256` ; `NONE` interdit)
 - `SMARTOFFICE_JWT_SECRET` (pour `HS256`) ou `SMARTOFFICE_JWT_PUBLIC_KEY` (pour `RS256`/`ES256`)
-- `SMARTOFFICE_JWT_ISSUER=smartoffice-backend` (supporte plusieurs émetteurs séparés par virgule)
-- `SMARTOFFICE_JWT_AUDIENCE=smartoffice-clients` (supporte plusieurs audiences séparées par virgule)
-- `SMARTOFFICE_JWT_LEEWAY_SECONDS=10`
+- `SMARTOFFICE_JWT_ISSUER` (**obligatoire et sans valeur par défaut implicite** en mode `central_jwt`, ex. `smartoffice-backend` ; supporte plusieurs émetteurs séparés par virgule)
+- `SMARTOFFICE_JWT_AUDIENCE` (**obligatoire et sans valeur par défaut implicite** en mode `central_jwt`, ex. `smartoffice-clients` ; supporte plusieurs audiences séparées par virgule)
+- `SMARTOFFICE_JWT_LEEWAY_SECONDS=30`
 
 Claims JWT attendus et validés strictement par `SmartOfficeJwtAuthProvider` (`app/auth/smartoffice_jwt.py`) :
-- `sub` : chaîne non vide (ID utilisateur SMARTOFFICE), `exp` obligatoire ; si `token_type`/`type`/`tokenUse` est présent, seules les valeurs d'accès (`access`, `access_token`, `bearer`, `jwt`) sont acceptées (les jetons `refresh` sont rejetés en `401`).
+- `sub` : chaîne non vide (ID utilisateur SMARTOFFICE), `exp`, `iss` et `aud` obligatoires en mode `central_jwt` ; si `token_type`/`type`/`tokenUse` est présent, seules les valeurs d'accès (`access`, `access_token`, `bearer`, `jwt`) sont acceptées (les jetons `refresh` sont rejetés en `401`).
 - `name` (ou `first_name` + `last_name` / `email`).
 - Adhésions organisationnelles (l'un des formats suivants, sans rôle inconnu ni contradiction) :
   - `organizations` ou `memberships` : liste `[{"id": "...", "role": "director", "departmentId": "...", "status": "active", "is_active": true}]` ou dictionnaire `{"org_id": {"role": "...", ...}}`

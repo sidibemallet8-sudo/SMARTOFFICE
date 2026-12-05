@@ -6,6 +6,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 import jwt
+import pytest
 from sqlalchemy.orm import sessionmaker
 
 from app.auth.dependencies import get_auth_provider
@@ -273,6 +274,7 @@ def test_central_jwt_rs256_public_key_verification(tmp_path) -> None:
         smartoffice_jwt_algorithm="RS256",
         smartoffice_jwt_public_key=public_pem,
         smartoffice_jwt_issuer="smartoffice-backend",
+        smartoffice_jwt_audience="smartoffice-clients",
     )
     engine = build_engine(settings.database_url)
     Base.metadata.create_all(bind=engine)
@@ -317,6 +319,27 @@ def test_central_jwt_rs256_public_key_verification(tmp_path) -> None:
         algorithm="RS256",
     )
 
+    missing_iss_token = jwt.encode(
+        {
+            "sub": "rsa-user-1",
+            "aud": "smartoffice-clients",
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(minutes=15)).timestamp()),
+        },
+        private_pem,
+        algorithm="RS256",
+    )
+    missing_aud_token = jwt.encode(
+        {
+            "sub": "rsa-user-1",
+            "iss": "smartoffice-backend",
+            "iat": int(now.timestamp()),
+            "exp": int((now + timedelta(minutes=15)).timestamp()),
+        },
+        private_pem,
+        algorithm="RS256",
+    )
+
     with TestClient(app) as rsa_client:
         res = rsa_client.get(
             "/organizations/org-rsa/meet/rooms",
@@ -328,6 +351,45 @@ def test_central_jwt_rs256_public_key_verification(tmp_path) -> None:
             headers={"Authorization": f"Bearer {wrong_aud_token}"},
         )
         assert bad_aud.status_code == 401
+        no_iss = rsa_client.get(
+            "/me/meet/rooms",
+            headers={"Authorization": f"Bearer {missing_iss_token}"},
+        )
+        assert no_iss.status_code == 401
+        no_aud = rsa_client.get(
+            "/me/meet/rooms",
+            headers={"Authorization": f"Bearer {missing_aud_token}"},
+        )
+        assert no_aud.status_code == 401
 
     app.dependency_overrides.clear()
     engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_central_jwt_provider_fails_closed_if_iss_or_aud_unconfigured() -> None:
+    import pytest
+    from app.auth.smartoffice_jwt import SmartOfficeJwtAuthProvider
+    from app.core.exceptions import SmartMeetError
+
+    secret = "salif-central-hs256-secret-key-min-32-chars"
+    unvalidated_settings = Settings.model_construct(
+        auth_mode="central_jwt",
+        allow_dev_auth=False,
+        smartoffice_jwt_algorithm="HS256",
+        smartoffice_jwt_secret=secret,
+        smartoffice_jwt_public_key="",
+        smartoffice_jwt_issuer="",
+        smartoffice_jwt_audience="smartoffice-clients",
+        smartoffice_jwt_leeway_seconds=30,
+    )
+    provider = SmartOfficeJwtAuthProvider(unvalidated_settings)
+    now = datetime.now(timezone.utc)
+    token = jwt.encode(
+        {"sub": "u-1", "exp": int((now + timedelta(minutes=5)).timestamp())},
+        secret,
+        algorithm="HS256",
+    )
+    with pytest.raises(SmartMeetError) as exc:
+        await provider.authenticate_token(token)
+    assert exc.value.status_code == 503

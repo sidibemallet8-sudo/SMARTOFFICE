@@ -298,6 +298,142 @@ async def test_google_meet_service_requires_oauth_connection(tmp_path: Path) -> 
         engine.dispose()
 
 
+def test_oauth_state_atomic_consumption_under_concurrent_callbacks(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    import asyncio
+    from app.auth.interfaces import AuthenticatedUser
+    from app.db.models import MeetOAuthState
+
+    settings = _build_google_enabled_settings(tmp_path)
+    engine = build_engine(settings.database_url)
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
+
+    setup_session = SessionLocal()
+    try:
+        user = AuthenticatedUser(user_id="race-u", display_name="Race User")
+        service = GoogleMeetExternalService(settings)
+        started = service.start_oauth_flow(db=setup_session, user=user)
+
+        # Also create an already-expired OAuth state to verify atomic expiry guard
+        expired_state = MeetOAuthState(
+            state_token="expired-state-token-123",
+            user_id="race-u",
+            provider="google",
+            code_verifier="dummy-verifier",
+            return_to="http://localhost:3000/meet",
+            expires_at=utc_now() - timedelta(minutes=1),
+        )
+        setup_session.add(expired_state)
+        setup_session.commit()
+    finally:
+        setup_session.close()
+
+    def _transport_handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://oauth2.googleapis.com/token":
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "ya29.race-access",
+                    "refresh_token": "1//race-refresh",
+                    "expires_in": 3600,
+                },
+            )
+        if str(request.url) == "https://www.googleapis.com/oauth2/v2/userinfo":
+            return httpx.Response(200, json={"email": "race@octa.test"})
+        raise AssertionError(f"Unexpected URL: {request.url}")
+
+    def _run_callback() -> tuple[str, int]:
+        s = SessionLocal()
+        try:
+            svc = GoogleMeetExternalService(
+                settings,
+                transport=httpx.MockTransport(_transport_handler),
+            )
+            status_obj, _ = asyncio.run(
+                svc.handle_oauth_callback(
+                    db=s,
+                    state=started.state,
+                    code="4/0RaceCode",
+                    error=None,
+                )
+            )
+            return ("ok", 200 if status_obj.connected else 500)
+        except SmartMeetError as exc:
+            return ("err", exc.status_code)
+        finally:
+            s.close()
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_run_callback)
+            f2 = pool.submit(_run_callback)
+            results = [f1.result(), f2.result()]
+
+        ok_count = sum(1 for tag, code in results if tag == "ok" and code == 200)
+        err_count = sum(1 for tag, code in results if tag == "err" and code == 400)
+        assert ok_count == 1
+        assert err_count == 1
+
+        # Expired state is also rejected atomically (400) and never marked used_at
+        exp_session = SessionLocal()
+        try:
+            svc_exp = GoogleMeetExternalService(
+                settings,
+                transport=httpx.MockTransport(_transport_handler),
+            )
+            with pytest.raises(SmartMeetError) as exc_exp:
+                asyncio.run(
+                    svc_exp.handle_oauth_callback(
+                        db=exp_session,
+                        state="expired-state-token-123",
+                        code="4/0ExpiredCode",
+                        error=None,
+                    )
+                )
+            assert exc_exp.value.status_code == 400
+            refreshed_exp = exp_session.scalar(
+                select(MeetOAuthState).where(MeetOAuthState.state_token == "expired-state-token-123")
+            )
+            assert refreshed_exp is not None
+            assert refreshed_exp.used_at is None
+        finally:
+            exp_session.close()
+    finally:
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_oauth_state_handles_postgres_serialization_error(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock
+    from sqlalchemy.exc import DBAPIError
+
+    settings = _build_google_enabled_settings(tmp_path)
+    service = GoogleMeetExternalService(settings)
+
+    class _FakePgOrig(Exception):
+        sqlstate = "40001"
+
+    fake_db = MagicMock()
+    fake_db.execute.side_effect = DBAPIError(
+        statement="UPDATE meet_oauth_states ...",
+        params={},
+        orig=_FakePgOrig("could not serialize access due to concurrent update"),
+    )
+    fake_db.scalar.return_value = None
+
+    with pytest.raises(SmartMeetError) as exc:
+        await service.handle_oauth_callback(
+            db=fake_db,
+            state="some-state",
+            code="4/0Code",
+            error=None,
+        )
+    assert exc.value.status_code == 409
+    fake_db.rollback.assert_called_once()
+
+
 def test_token_endpoint_rate_limiting(
     client: TestClient,
     test_settings: Settings,

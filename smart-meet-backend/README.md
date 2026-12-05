@@ -81,6 +81,12 @@ docker compose up --build
 pytest -v
 ```
 
+Pour exécuter également le test d'intégration concurrent **PostgreSQL** (`READ COMMITTED`, `REPEATABLE READ`, `SERIALIZABLE`) sur une base PostgreSQL de test isolée (dans un schéma éphémère dédié `smartmeet_it_*`, jamais sur la base de production de Salif) :
+
+```bash
+SMART_MEET_TEST_POSTGRES_URL="postgresql+psycopg://smartmeet:smartmeet@localhost:5432/smartmeet" pytest -v tests/test_postgres_oauth_concurrency.py
+```
+
 - Sécurité : [`docs/SECURITY.md`](docs/SECURITY.md)
 - Intégration Salif : [`docs/INTEGRATION_SALIF.md`](docs/INTEGRATION_SALIF.md)
 - Rapport de tests : [`docs/TEST_REPORT.md`](docs/TEST_REPORT.md)

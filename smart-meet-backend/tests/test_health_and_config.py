@@ -38,6 +38,8 @@ def test_production_disables_dev_auth_route() -> None:
         allow_dev_auth=True,
         cors_allow_origins="https://app.smartoffice.local",
         smartoffice_jwt_secret="super-secure-production-secret-32chars",
+        smartoffice_jwt_issuer="smartoffice-backend",
+        smartoffice_jwt_audience="smartoffice-clients",
     )
     prod_app = create_app(prod_settings)
     with TestClient(prod_app) as prod_client:
@@ -51,3 +53,58 @@ def test_production_disables_dev_auth_route() -> None:
 def test_invalid_livekit_url_rejected() -> None:
     with pytest.raises(ValueError, match="ws:// or wss://"):
         Settings(livekit_url="https://not-a-websocket.example.com")
+
+
+def test_central_jwt_missing_issuer_and_audience_rejected() -> None:
+    # 1. Both absent (not provided at all — no implicit fallback allowed)
+    with pytest.raises(ValueError, match="SMARTOFFICE_JWT_ISSUER"):
+        Settings(
+            _env_file=None,
+            auth_mode="central_jwt",
+            smartoffice_jwt_secret="salif-central-secret-min-32-chars",
+        )
+
+    # 2. Issuer empty or whitespace-only
+    for empty_iss in ("", "   ", ","):
+        with pytest.raises(ValueError, match="SMARTOFFICE_JWT_ISSUER"):
+            Settings(
+                _env_file=None,
+                auth_mode="central_jwt",
+                smartoffice_jwt_secret="salif-central-secret-min-32-chars",
+                smartoffice_jwt_issuer=empty_iss,
+                smartoffice_jwt_audience="smartoffice-clients",
+            )
+
+    # 3. Audience empty or whitespace-only
+    for empty_aud in ("", "   ", ","):
+        with pytest.raises(ValueError, match="SMARTOFFICE_JWT_AUDIENCE"):
+            Settings(
+                _env_file=None,
+                auth_mode="central_jwt",
+                smartoffice_jwt_secret="salif-central-secret-min-32-chars",
+                smartoffice_jwt_issuer="smartoffice-backend",
+                smartoffice_jwt_audience=empty_aud,
+            )
+
+
+def test_central_jwt_valid_and_dev_jwt_without_iss_aud() -> None:
+    # 4. central_jwt with both values explicitly set
+    central = Settings(
+        _env_file=None,
+        auth_mode="central_jwt",
+        smartoffice_jwt_secret="salif-central-secret-min-32-chars",
+        smartoffice_jwt_issuer="smartoffice-backend",
+        smartoffice_jwt_audience="smartoffice-clients",
+    )
+    assert central.smartoffice_jwt_issuer == "smartoffice-backend"
+    assert central.smartoffice_jwt_audience == "smartoffice-clients"
+
+    # 5. dev_jwt works cleanly without issuer or audience configured
+    dev = Settings(
+        _env_file=None,
+        auth_mode="dev_jwt",
+        allow_dev_auth=True,
+    )
+    assert dev.smartoffice_jwt_issuer is None
+    assert dev.smartoffice_jwt_audience is None
+    assert dev.dev_auth_enabled is True

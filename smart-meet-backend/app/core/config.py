@@ -6,7 +6,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,8 +35,8 @@ class Settings(BaseSettings):
     smartoffice_jwt_secret: str = ""
     smartoffice_jwt_public_key: str = ""
     smartoffice_jwt_algorithm: str = "HS256"
-    smartoffice_jwt_issuer: str = "smartoffice-backend"
-    smartoffice_jwt_audience: str = "smartoffice-clients"
+    smartoffice_jwt_issuer: str | None = None
+    smartoffice_jwt_audience: str | None = None
     smartoffice_jwt_leeway_seconds: int = Field(default=30, ge=0, le=300)
     dev_jwt_secret: str = ""
     dev_jwt_ttl_seconds: int = 3600
@@ -80,6 +80,23 @@ class Settings(BaseSettings):
         if parsed.scheme not in {"ws", "wss"} or not parsed.netloc:
             raise ValueError("LIVEKIT_URL must be a valid ws:// or wss:// URL.")
         return clean
+
+    @model_validator(mode="after")
+    def validate_central_jwt_claims_config(self) -> Settings:
+        if self.auth_mode == "central_jwt":
+            raw_iss = self.smartoffice_jwt_issuer or ""
+            raw_aud = self.smartoffice_jwt_audience or ""
+            issuers = [item.strip() for item in raw_iss.split(",") if item.strip()]
+            audiences = [item.strip() for item in raw_aud.split(",") if item.strip()]
+            if not issuers:
+                raise ValueError(
+                    "SMARTOFFICE_JWT_ISSUER must be explicitly defined and non-empty when AUTH_MODE=central_jwt."
+                )
+            if not audiences:
+                raise ValueError(
+                    "SMARTOFFICE_JWT_AUDIENCE must be explicitly defined and non-empty when AUTH_MODE=central_jwt."
+                )
+        return self
 
     @property
     def livekit_http_url(self) -> str:

@@ -12,6 +12,8 @@ def main() -> None:
         app_env="development",
         allow_dev_auth=False,
         auth_mode="central_jwt",
+        smartoffice_jwt_issuer="smartoffice-backend",
+        smartoffice_jwt_audience="smartoffice-clients",
         livekit_url="wss://octa-nmxvt0o4.livekit.cloud",
     )
     app = create_app(settings)
