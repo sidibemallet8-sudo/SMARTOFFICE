@@ -1,0 +1,33 @@
+sequenceDiagram
+  autonumber
+  actor U as Utilisateur
+  participant FE as SMART MAIL UI (SmartMailPage)
+  participant API as FastAPI Backend (/me/mail/*)
+  participant DB as PostgreSQL (connected_accounts chiffrés)
+  participant OAuth as Google OAuth / Microsoft Entra ID
+  participant MailAPI as Gmail REST API / Microsoft Graph
+
+  U->>FE: Clique "Connecter Gmail" ou "Connecter Outlook"
+  FE->>API: POST /me/mail/oauth/{provider}/start
+  API->>API: Génère state anti-CSRF + PKCE code_verifier (stocké Redis TTL 10m)
+  API-->>FE: 200 OK { authorizationUrl, state }
+  FE->>OAuth: Redirection navigateur (window.location.assign(authorizationUrl))
+  U->>OAuth: Authentification + Consentement scopes mail
+  OAuth-->>API: Callback GET /me/mail/oauth/{provider}/callback?code=...&state=...
+  API->>API: Vérifie state + échange code + client_secret (côté serveur uniquement!)
+  API->>OAuth: Récupère access_token + refresh_token + email compte
+  API->>DB: UPSERT connected_accounts (tokens chiffrés AES-GCM / KMS)
+  API-->>FE: Redirect 302 -> /tools/mail?connected={provider}
+
+  FE->>API: GET /me/mail/accounts
+  API-->>FE: 200 OK [{ id, provider, email, displayName, status: "connected", scopes, connectedAt }]
+  FE->>API: GET /me/mail/accounts/{accountId}/messages?folder=inbox
+  API->>DB: Déchiffre token (refresh auto si expiré)
+  API->>MailAPI: Liste messages
+  MailAPI-->>API: Messages normalisés
+  API-->>FE: 200 OK MailMessageSummary[]
+
+  U->>FE: Rédige et envoie un e-mail
+  FE->>API: POST /me/mail/accounts/{accountId}/send { to, subject, bodyText }
+  API->>MailAPI: Envoi message signé OAuth
+  API-->>FE: 200 OK { status: "sent", messageId }

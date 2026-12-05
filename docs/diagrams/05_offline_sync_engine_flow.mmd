@@ -1,0 +1,12 @@
+flowchart TD
+  A["Action utilisateur<br/>(project, task, note, checklist, table, event, folder, document, preferences)"] --> B["AuthContext / DrivePage"]
+  B --> C["Sauvegarde immédiate locale<br/>IndexedDB stores 'workspaces' + 'fileBlobs' + 'preferences'<br/>clé userId (isolation stricte)"]
+  C --> D["enqueueLocalSyncOperation()<br/>IndexedDB store 'syncOutbox'<br/>{ id, userId, workspaceKey, entityType, entityId, action: upsert|delete, payload, updatedAt, attempts }"]
+  D --> E{"Réseau en ligne ?<br/>navigator.onLine == true<br/>& token JWT présent"}
+  E -- Non --> F["Badge 'Hors ligne' / Compteur pendingSyncCount<br/>Reste en attente dans IndexedDB"]
+  E -- Oui --> G["syncEngine.runIncrementalSyncCycle()"]
+  G --> H["POST /me/workspace/sync<br/>{ operations[], conflictPolicy: 'server_authoritative_with_conflict_copy' }"]
+  H --> I{"Réponse FastAPI"}
+  I -- "404 / Route absente / Erreur" --> J["Mode local maintenu<br/>syncState='sync_error', attempts+1, sans perte de données"]
+  I -- "401 Unauthorized" --> K["Arrêt boucle + emitUnauthorized()<br/>Réauthentification demandée"]
+  I -- "200 OK { acceptedIds, conflicts?, serverTimestamp }" --> L["Suppression operations acceptées de syncOutbox<br/>Mise à jour lastSyncedAt + état conflits"]

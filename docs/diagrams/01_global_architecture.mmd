@@ -1,0 +1,53 @@
+flowchart TB
+  subgraph Client["Client Navigateur / PWA SMARTOFFICE"]
+    UI["React 19 + Vite + Tailwind + i18next (7 langues)"]
+    IDB["IndexedDB (smartoffice_local_db_v1)<br/>workspaces / fileBlobs / syncOutbox / preferences"]
+    SW["Service Worker (Workbox PWA)"]
+    UI <--> IDB
+    UI <--> SW
+  end
+
+  subgraph Edge["Reverse Proxy / TLS Termination (Nginx / Caddy / Cloud LB)"]
+    HTTPS["HTTPS (443) + WSS (443) + CORS + Rate Limit"]
+  end
+
+  subgraph Core["Serveur Applicatif Principal (Salif)"]
+    API["FastAPI Backend (:8000 interne)<br/>Auth JWT/Argon2 · RBAC · Scope Org/Solo · Sync"]
+    PG[("PostgreSQL (:5432 privé)<br/>Schéma smartoffice.*")]
+    REDIS[("Redis (:6379 privé, recommandé)<br/>Revocation JWT · Rate Limit · PubSub Notif")]
+    API <--> PG
+    API <--> REDIS
+  end
+
+  subgraph Storage["Serveur Stockage Objet (SMART DRIVE)"]
+    S3["MinIO / S3 Compatible (:9000 privé / :443 HTTPS)<br/>Buckets chiffrés SSE, URLs présignées"]
+  end
+
+  subgraph Office["Serveur Bureautique (SMART DRIVE Office)"]
+    OO["ONLYOFFICE DocumentServer (Docker :8080 -> :443 HTTPS)<br/>JWT signé partagé avec FastAPI"]
+  end
+
+  subgraph Meet["Serveur Visioconférence (SMART MEET)"]
+    LK["LiveKit SFU Server (:7880 WSS / :7881 TCP / UDP 50000-60000)<br/>Média WebRTC chiffré DTLS-SRTP"]
+    TURN["Coturn TURN/STUN (:3478 / :5349 TLS)"]
+    LK <--> TURN
+  end
+
+  subgraph External["Fournisseurs Externes OAuth 2.0 (SMART MAIL)"]
+    GOOG["Google Workspace / Gmail API"]
+    MSFT["Microsoft Entra ID / Graph API"]
+  end
+
+  UI -->|"REST HTTPS + Bearer JWT"| HTTPS
+  UI <-->|"SSE / WSS Notifications"| HTTPS
+  UI -->|"PUT/GET Fichiers via URL présignée HTTPS"| S3
+  UI <-->|"DocsAPI.DocEditor (iframe + JWT)"| OO
+  UI <-->|"Signaling WSS + Média WebRTC"| LK
+
+  HTTPS --> API
+  API -->|"Génération URLs présignées (S3 API)"| S3
+  API -->|"Callback sauvegarde & téléchargement"| OO
+  OO -->|"POST callback status=2|6 (JWT)"| API
+  API -->|"Génération Token LiveKit (API Key/Secret)"| LK
+  API <-->|"OAuth Code Exchange + Sync IMAP/REST"| GOOG
+  API <-->|"OAuth Code Exchange + Graph API"| MSFT

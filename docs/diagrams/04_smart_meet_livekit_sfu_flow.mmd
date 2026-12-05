@@ -1,0 +1,30 @@
+sequenceDiagram
+  autonumber
+  actor Host as Organisateur (Host)
+  actor Guest as Participant / Invité
+  participant FE as SMART MEET UI (SmartMeetPage)
+  participant API as FastAPI Meet Signaling
+  participant DB as PostgreSQL (meetings / participants)
+  participant SFU as LiveKit SFU (WSS + WebRTC)
+
+  Host->>FE: Configure salle (titre, type, securityLevel: private_invite|host_approval|department_only|directors_only)
+  FE->>API: POST /organizations/{org_id}/meet/rooms (ou /me/meet/rooms en Solo)
+  API->>DB: INSERT meetings + meeting_participants (role=host)
+  API-->>FE: 201 Created SmartMeetRoom
+
+  Guest->>FE: Demande à rejoindre la salle {roomId}
+  FE->>API: POST /organizations/{org_id}/meet/rooms/{roomId}/token
+  API->>DB: Vérifie security_level & appartenance org/invités
+  alt Salle en mode host_approval & non encore approuvé
+    API->>DB: INSERT meeting_access_requests (status='pending')
+    API-->>FE: 202 / 403 { status: "waiting_approval", requestId }
+    Host->>FE: Consulte demandes (GET .../access-requests)
+    Host->>FE: Décide (POST .../access-requests/{reqId} { decision: "approved" | "rejected" })
+    FE->>API: Met à jour access_request ('approved' ou 'rejected')
+  end
+
+  API->>API: Signe JWT LiveKit (roomName, identity, grants: canPublish, canSubscribe)
+  API-->>FE: 200 OK { provider: "livekit", signalingUrl: "wss://...", roomName, participantToken, expiresAt }
+  FE->>SFU: Connexion WebSocket WSS + Négociation SDP/ICE (DTLS-SRTP)
+  FE->>SFU: Publication pistes Audio/Vidéo/Partage écran
+  SFU-->>FE: Réception flux distants + DataChannel Chat/Participants

@@ -1,0 +1,149 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Inter", "Noto Sans", "Noto Sans Arabic", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-display: "Plus Jakarta Sans", "Inter", "Noto Sans", "Noto Sans Arabic", "Noto Sans SC", -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --smartoffice-accent: #1d4ed8;
+    --smartoffice-accent-hover: #1e40af;
+    --smartoffice-accent-soft: rgba(29, 78, 216, 0.1);
+    --smartoffice-font-scale: 1;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    font-size: calc(16px * var(--smartoffice-font-scale));
+    scroll-behavior: smooth;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  /* Optical compensation for dark mode legibility */
+  .dark body {
+    letter-spacing: 0.005em;
+  }
+}
+
+.accent-bg {
+  background-color: var(--smartoffice-accent);
+}
+
+.accent-bg:hover {
+  background-color: var(--smartoffice-accent-hover);
+}
+
+.accent-text {
+  color: var(--smartoffice-accent);
+}
+
+.accent-soft-bg {
+  background-color: var(--smartoffice-accent-soft);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.text-balance {
+  text-wrap: balance;
+}
+
+/* Display density helpers */
+[data-density="compact"] main {
+  --density-gap: 0.75rem;
+}
+
+[data-density="spacious"] main {
+  --density-gap: 1.75rem;
+}
+
+/* Subtle enterprise scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+
+.font-airsign-display {
+  font-family: "Outfit", "Plus Jakarta Sans", "Noto Sans", "Noto Sans Arabic", "Noto Sans SC", -apple-system, sans-serif;
+}
+
+.font-airsign-body {
+  font-family: "DM Sans", "Plus Jakarta Sans", "Noto Sans", "Noto Sans Arabic", "Noto Sans SC", -apple-system, sans-serif;
+}
+
+/* Compositor-only Airsign scroll-reveal & editorial link animations */
+.airsign-reveal {
+  opacity: 0;
+  transform: translate3d(0, 18px, 0);
+  transition: opacity 600ms cubic-bezier(0.16, 1, 0.3, 1),
+              transform 600ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: opacity, transform;
+}
+
+.airsign-reveal-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.airsign-nav-link {
+  position: relative;
+}
+
+.airsign-nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -4px;
+  height: 1px;
+  background-color: currentColor;
+  transform: scaleX(0);
+  transform-origin: left center;
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.airsign-nav-link:hover::after,
+.airsign-nav-link:focus-visible::after {
+  transform: scaleX(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .airsign-reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

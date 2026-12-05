@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "smart-meet-backend"
+version = "1.0.0"
+description = "Autonomous FastAPI microservice for SMARTOFFICE SMART MEET (LiveKit SFU & Google Meet)"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi==0.165.2",
+  "uvicorn[standard]==0.55.0",
+  "sqlalchemy==2.0.59",
+  "alembic==1.20.1",
+  "pydantic==2.14.4",
+  "pydantic-settings==2.16.4",
+  "livekit-api==2.0.1",
+  "PyJWT==2.15.1",
+  "psycopg[binary]==3.3.9",
+  "httpx==0.29.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest==8.4.2",
+  "pytest-asyncio==0.24.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"

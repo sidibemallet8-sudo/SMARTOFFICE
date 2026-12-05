@@ -1,0 +1,41 @@
+sequenceDiagram
+  autonumber
+  actor U as Utilisateur (Navigateur/PWA)
+  participant FE as Frontend (AuthContext + apiClient)
+  participant API as FastAPI (/auth/*)
+  participant DB as PostgreSQL (smartoffice.*)
+
+  rect rgb(240, 248, 255)
+    note right of U: Parcours 1 — Inscription Solo & Connexion socle existant
+    U->>FE: Saisit nom, prénom, email, mot de passe
+    FE->>API: POST /auth/register
+    API->>DB: INSERT smartoffice.utilisateurs (hash Argon2id)
+    DB-->>API: Utilisateur créé (statut=actif)
+    API-->>FE: 201 Created (UserRead)
+    FE->>API: POST /auth/login (email, mot_de_passe)
+    API->>DB: Vérifie email + Argon2id
+    API-->>FE: 200 OK { access_token, token_type: "bearer" }
+    FE->>FE: sessionStorage.setItem(token)
+    FE->>API: GET /auth/me (Authorization: Bearer JWT)
+    API-->>FE: 200 OK { id, nom, prenom, email, statut, role?, organization_id? }
+  end
+
+  rect rgb(245, 255, 245)
+    note right of U: Parcours 2 — Création / Adhésion Organisation (À développer backend)
+    U->>FE: Crée organisation (POST /organizations/register) ou code (POST /auth/register-employee)
+    FE->>API: Requête atomique création/adhésion
+    API->>DB: BEGIN -> INSERT organizations + organization_members (role serveur vérifié) -> COMMIT
+    API-->>FE: 201 Created { access_token, user, organization }
+  end
+
+  rect rgb(255, 248, 240)
+    note right of U: Règle de cloisonnement strict
+    FE->>FE: Si organization_id == null -> Mode Solo (workspaceType = personal_workspace)<br/>Si organization_id != null -> Scope org_id + RBAC serveur
+    FE->>API: Requête métier /organizations/{org_id}/...
+    API->>DB: Vérifie membership(user_id, org_id) + permission serveur
+    alt Non membre ou rôle insuffisant
+      API-->>FE: 403 Forbidden (Audit log enregistré)
+    else Autorisé
+      API-->>FE: 200 OK Données filtrées tenant
+    end
+  end

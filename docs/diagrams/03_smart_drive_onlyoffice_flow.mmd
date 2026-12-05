@@ -1,0 +1,42 @@
+sequenceDiagram
+  autonumber
+  actor U as Utilisateur
+  participant FE as SMART DRIVE UI (DrivePage)
+  participant API as FastAPI Backend
+  participant DB as PostgreSQL (files / versions)
+  participant S3 as MinIO / S3 Object Storage
+  participant OO as ONLYOFFICE DocumentServer
+
+  rect rgb(240, 248, 255)
+    note right of U: 1. Upload sécurisé par URL présignée
+    U->>FE: Sélectionne / dépose un fichier (<= 25 Mo côté client)
+    FE->>API: POST /organizations/{org_id}/drive/upload-intent<br/>{ fileName, mimeType, sizeBytes, folderId, accessScope }
+    API->>API: Vérifie RBAC + quota org + MIME whitelist
+    API->>DB: INSERT files (upload_status='pending_upload', storage_key)
+    API->>S3: Génère URL PUT présignée (TTL 5-15 min)
+    API-->>FE: 200 OK { documentId, uploadUrl, method: "PUT", expiresAt }
+    FE->>S3: PUT fichier binaire directement vers uploadUrl
+    S3-->>FE: 200 OK (ETag)
+    FE->>API: POST /organizations/{org_id}/drive/documents/{docId}/confirm
+    API->>S3: HEAD object (vérifie taille & hash réel)
+    API->>DB: UPDATE files SET upload_status='ready' + INSERT document_versions('1.0')
+    API-->>FE: 200 OK WorkspaceDocument
+  end
+
+  rect rgb(245, 255, 245)
+    note right of U: 2. Édition collaborative ONLYOFFICE + Save Callback
+    U->>FE: Ouvre document (.docx/.xlsx/.pptx) dans onglet Éditeur
+    FE->>API: POST /organizations/{org_id}/drive/documents/{docId}/office-session
+    API->>S3: Génère URL GET présignée temporaire pour DocumentServer
+    API->>API: Signe session ONLYOFFICE avec ONLYOFFICE_JWT_SECRET
+    API-->>FE: 200 OK { provider: "onlyoffice", editorUrl, accessToken, expiresAt }
+    FE->>OO: Charge api.js / éditeur ONLYOFFICE via editorUrl + accessToken
+    OO->>S3: Télécharge le document via URL GET présignée
+    U->>OO: Modifie le document et ferme / autosave
+    OO->>API: POST /api/drive/onlyoffice/callback (JWT Header)<br/>{ key, status: 2 | 6, url: downloadEditedUrl }
+    API->>API: Vérifie signature JWT ONLYOFFICE
+    API->>OO: Télécharge la nouvelle version binaire
+    API->>S3: PutObject nouvelle version (v+1)
+    API->>DB: INSERT document_versions(v+1) + UPDATE files.updated_at
+    API-->>OO: 200 OK { "error": 0 }
+  end
