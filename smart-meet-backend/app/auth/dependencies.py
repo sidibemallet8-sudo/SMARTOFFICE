@@ -39,7 +39,7 @@ async def require_org_membership(
     auth_provider: AuthContextProvider = Depends(get_auth_provider),
 ) -> OrganizationMembership:
     clean_org_id = org_id.strip()
-    if not clean_org_id:
+    if not clean_org_id or any(ch in clean_org_id for ch in ("/", "\\", "\r", "\n", "\x00")):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Identifiant d'organisation invalide.",

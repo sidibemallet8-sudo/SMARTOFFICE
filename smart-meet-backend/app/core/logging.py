@@ -10,10 +10,14 @@ _REDACT_PATTERNS = [
     (re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE), r"\1[REDACTED]"),
     (
         re.compile(
-            r'("(?:participantToken|access_token|refresh_token|api_secret|api_key|secret|password|authorization|x-google-access-token)"\s*:\s*")([^"]+)(")',
+            r'("(?:participantToken|access_token|refresh_token|client_secret|code_verifier|api_secret|api_key|secret|password|authorization|encryption_key|x-google-access-token)"\s*:\s*")([^"]+)(")',
             re.IGNORECASE,
         ),
         r"\1[REDACTED]\3",
+    ),
+    (
+        re.compile(r"([?&](?:code|state|client_secret|access_token|refresh_token)=)[^&\s]+", re.IGNORECASE),
+        r"\1[REDACTED]",
     ),
 ]
 

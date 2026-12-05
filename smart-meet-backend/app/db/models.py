@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     UniqueConstraint,
 )
@@ -219,6 +220,7 @@ class MeetEvent(Base):
     )
     actor_user_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    webhook_event_id: Mapped[str | None] = mapped_column(String(160), nullable=True, unique=True)
     payload_json: Mapped[dict[str, Any]] = mapped_column(
         JSONVariant,
         nullable=False,
@@ -233,3 +235,57 @@ class MeetEvent(Base):
 
     room: Mapped[MeetRoom] = relationship(back_populates="events")
     session: Mapped[MeetSession | None] = relationship(back_populates="events")
+
+
+class MeetOAuthState(Base):
+    __tablename__ = "meet_oauth_states"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid_str)
+    state_token: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    user_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(24), nullable=False, default="google")
+    code_verifier: Mapped[str] = mapped_column(String(160), nullable=False)
+    return_to: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+
+    __table_args__ = (
+        CheckConstraint("provider IN ('google')", name="ck_meet_oauth_states_provider"),
+    )
+
+
+class MeetOAuthConnection(Base, TimestampMixin):
+    __tablename__ = "meet_oauth_connections"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid_str)
+    user_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(24), nullable=False, default="google")
+    provider_email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    scopes_json: Mapped[list[str]] = mapped_column(
+        JSONVariant,
+        nullable=False,
+        default=list,
+    )
+    access_token_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    refresh_token_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="connected", index=True)
+    connected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+
+    __table_args__ = (
+        CheckConstraint("provider IN ('google')", name="ck_meet_oauth_conn_provider"),
+        CheckConstraint(
+            "status IN ('connected', 'disconnected', 'token_expired')",
+            name="ck_meet_oauth_conn_status",
+        ),
+        UniqueConstraint("user_id", "provider", name="uq_meet_oauth_conn_user_provider"),
+    )

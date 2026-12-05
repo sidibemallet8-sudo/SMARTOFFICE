@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, Request, status
+from fastapi import APIRouter, Depends, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,7 @@ from app.schemas.meet import (
     MeetRoomResponse,
 )
 from app.services.google_meet_service import GoogleMeetExternalService
+from app.services.livekit_service import LiveKitAdminAdapter, get_livekit_admin_adapter
 from app.services.meet_service import MeetRoomService, _to_room_response
 from app.services.rbac_service import can_view_org_room
 
@@ -150,21 +151,22 @@ def decide_org_access_request(
 
 
 @router.post("/rooms/{room_id}/close", response_model=MeetRoomResponse)
-def close_org_room(
+async def close_org_room(
     room_id: str,
     current_user: AuthenticatedUser = Depends(get_current_user),
     membership: OrganizationMembership = Depends(require_org_membership),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    livekit_admin: LiveKitAdminAdapter = Depends(get_livekit_admin_adapter),
 ) -> MeetRoomResponse:
-    service = MeetRoomService(db, settings)
+    service = MeetRoomService(db, settings, livekit_admin)
     room = service.get_org_room(
         user=current_user,
         membership=membership,
         room_id=room_id,
         require_view_access=False,
     )
-    return service.close_room(room=room, user=current_user, membership=membership)
+    return await service.close_room(room=room, user=current_user, membership=membership)
 
 
 @router.get("/rooms/{room_id}/participants", response_model=list[MeetParticipantResponse])
@@ -185,21 +187,22 @@ def list_org_room_participants(
 
 
 @router.post("/rooms/{room_id}/participants/leave", response_model=MeetParticipantResponse)
-def leave_org_room(
+async def leave_org_room(
     room_id: str,
     current_user: AuthenticatedUser = Depends(get_current_user),
     membership: OrganizationMembership = Depends(require_org_membership),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
+    livekit_admin: LiveKitAdminAdapter = Depends(get_livekit_admin_adapter),
 ) -> MeetParticipantResponse:
-    service = MeetRoomService(db, settings)
+    service = MeetRoomService(db, settings, livekit_admin)
     room = service.get_org_room(
         user=current_user,
         membership=membership,
         room_id=room_id,
         require_view_access=False,
     )
-    return service.leave_room(room=room, user=current_user)
+    return await service.leave_room(room=room, user=current_user)
 
 
 @router.get("/rooms/{room_id}/events", response_model=list[MeetEventResponse])
@@ -253,12 +256,13 @@ def list_org_history(
 @router.post("/google", response_model=GoogleMeetExternalResponse)
 async def create_org_google_meet_link(
     payload: CreateGoogleMeetExternalRequest,
-    _current_user: AuthenticatedUser = Depends(get_current_user),
+    current_user: AuthenticatedUser = Depends(get_current_user),
     _membership: OrganizationMembership = Depends(require_org_membership),
+    db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
-    x_google_access_token: str | None = Header(default=None, alias="X-Google-Access-Token"),
 ) -> GoogleMeetExternalResponse:
     return await GoogleMeetExternalService(settings).create_external_meeting(
+        db=db,
+        user=current_user,
         payload=payload,
-        google_access_token=x_google_access_token,
     )

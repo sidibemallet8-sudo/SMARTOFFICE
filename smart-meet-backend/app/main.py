@@ -31,7 +31,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             allow_origins=settings.cors_origins_list,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "Accept", "X-Google-Access-Token"],
+            allow_headers=["Authorization", "Content-Type", "Accept"],
         )
 
     register_exception_handlers(app)

@@ -37,11 +37,13 @@ class Settings(BaseSettings):
     smartoffice_jwt_algorithm: str = "HS256"
     smartoffice_jwt_issuer: str = "smartoffice-backend"
     smartoffice_jwt_audience: str = "smartoffice-clients"
+    smartoffice_jwt_leeway_seconds: int = Field(default=30, ge=0, le=300)
     dev_jwt_secret: str = ""
     dev_jwt_ttl_seconds: int = 3600
 
-    # Ephemeral runtime fallback only for dev/test when dev_jwt_secret is unset
+    # Ephemeral runtime fallbacks only for dev/test when secrets are unset
     _ephemeral_dev_secret: str = secrets.token_urlsafe(48)
+    _ephemeral_oauth_fernet_key: bytes = secrets.token_bytes(32)
 
     # LiveKit SFU configuration
     livekit_url: str = "wss://octa-nmxvt0o4.livekit.cloud"
@@ -53,10 +55,16 @@ class Settings(BaseSettings):
     turn_urls: str = ""
     turn_secret: str = ""
 
-    # Optional external Google Meet / Calendar API configuration
+    # Server-side Google Meet / Calendar OAuth 2.0 configuration
     google_calendar_api_enabled: bool = False
     google_oauth_client_id: str = ""
     google_oauth_client_secret: str = ""
+    google_oauth_redirect_uri: str = "http://localhost:8010/me/meet/oauth/google/callback"
+    google_oauth_scopes: str = (
+        "openid email profile https://www.googleapis.com/auth/calendar.events"
+    )
+    frontend_oauth_return_url: str = "http://localhost:3000/tools/meet"
+    meet_oauth_encryption_key: str = ""
 
     # Rate limits (requests per minute)
     rate_limit_token_per_minute: int = Field(default=20, ge=1, le=600)
@@ -72,6 +80,16 @@ class Settings(BaseSettings):
         if parsed.scheme not in {"ws", "wss"} or not parsed.netloc:
             raise ValueError("LIVEKIT_URL must be a valid ws:// or wss:// URL.")
         return clean
+
+    @property
+    def livekit_http_url(self) -> str:
+        if not self.livekit_url:
+            return ""
+        if self.livekit_url.startswith("wss://"):
+            return "https://" + self.livekit_url[len("wss://") :]
+        if self.livekit_url.startswith("ws://"):
+            return "http://" + self.livekit_url[len("ws://") :]
+        return self.livekit_url
 
     @property
     def cors_origins_list(self) -> list[str]:
@@ -96,6 +114,19 @@ class Settings(BaseSettings):
         return [item.strip() for item in raw.split(",") if item.strip()]
 
     @property
+    def google_oauth_scopes_list(self) -> list[str]:
+        return [s.strip() for s in self.google_oauth_scopes.split() if s.strip()]
+
+    @property
+    def google_oauth_configured(self) -> bool:
+        return bool(
+            self.google_calendar_api_enabled
+            and self.google_oauth_client_id.strip()
+            and self.google_oauth_client_secret.strip()
+            and self.google_oauth_redirect_uri.strip()
+        )
+
+    @property
     def livekit_configured(self) -> bool:
         return bool(
             self.livekit_url.strip()
@@ -112,6 +143,12 @@ class Settings(BaseSettings):
         if self.dev_jwt_secret.strip():
             return self.dev_jwt_secret.strip()
         return self._ephemeral_dev_secret
+
+    @property
+    def effective_oauth_encryption_key(self) -> bytes:
+        import base64
+
+        return base64.urlsafe_b64encode(self._ephemeral_oauth_fernet_key)
 
 
 @lru_cache

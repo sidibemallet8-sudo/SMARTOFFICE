@@ -465,13 +465,13 @@
         ]
       }
     },
-    "/me/meet/google": {
-      "post": {
+    "/me/meet/oauth/google/start": {
+      "get": {
         "tags": [
           "SMART MEET Solo"
         ],
-        "summary": "Create Solo Google Meet Link",
-        "operationId": "create_solo_google_meet_link_me_meet_google_post",
+        "summary": "Start Google Oauth",
+        "operationId": "start_google_oauth_me_meet_oauth_google_start_get",
         "security": [
           {
             "HTTPBearer": []
@@ -479,8 +479,8 @@
         ],
         "parameters": [
           {
-            "name": "X-Google-Access-Token",
-            "in": "header",
+            "name": "returnTo",
+            "in": "query",
             "required": false,
             "schema": {
               "anyOf": [
@@ -491,19 +491,203 @@
                   "type": "null"
                 }
               ],
-              "title": "X-Google-Access-Token"
+              "title": "Returnto"
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleOAuthStartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/meet/oauth/google/callback": {
+      "get": {
+        "tags": [
+          "SMART MEET Solo"
+        ],
+        "summary": "Google Oauth Callback",
+        "operationId": "google_oauth_callback_me_meet_oauth_google_callback_get",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "auto",
+              "title": "Format"
+            }
+          },
+          {
+            "name": "Accept",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Accept"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleOAuthStatusResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/me/meet/oauth/google/status": {
+      "get": {
+        "tags": [
+          "SMART MEET Solo"
+        ],
+        "summary": "Get Google Oauth Status",
+        "operationId": "get_google_oauth_status_me_meet_oauth_google_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleOAuthStatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/me/meet/oauth/google": {
+      "delete": {
+        "tags": [
+          "SMART MEET Solo"
+        ],
+        "summary": "Disconnect Google Oauth",
+        "operationId": "disconnect_google_oauth_me_meet_oauth_google_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleOAuthStatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/me/meet/google": {
+      "post": {
+        "tags": [
+          "SMART MEET Solo"
+        ],
+        "summary": "Create Solo Google Meet Link",
+        "operationId": "create_solo_google_meet_link_me_meet_google_post",
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/CreateGoogleMeetExternalRequest"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "200": {
@@ -526,7 +710,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/organizations/{org_id}/meet/rooms": {
@@ -1276,22 +1465,6 @@
               "maxLength": 120,
               "title": "Org Id"
             }
-          },
-          {
-            "name": "X-Google-Access-Token",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Google-Access-Token"
-            }
           }
         ],
         "requestBody": {
@@ -1311,6 +1484,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GoogleMeetExternalResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/webhooks/livekit": {
+      "post": {
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Receive Livekit Webhook",
+        "operationId": "receive_livekit_webhook_webhooks_livekit_post",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveKitWebhookAckResponse"
                 }
               }
             }
@@ -1587,6 +1809,113 @@
         ],
         "title": "GoogleMeetExternalResponse"
       },
+      "GoogleOAuthStartResponse": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "const": "google",
+            "title": "Provider",
+            "default": "google"
+          },
+          "authorizationUrl": {
+            "type": "string",
+            "title": "Authorizationurl"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "redirectUri": {
+            "type": "string",
+            "title": "Redirecturi"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expiresat"
+          }
+        },
+        "type": "object",
+        "required": [
+          "authorizationUrl",
+          "state",
+          "redirectUri",
+          "scopes",
+          "expiresAt"
+        ],
+        "title": "GoogleOAuthStartResponse"
+      },
+      "GoogleOAuthStatusResponse": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "const": "google",
+            "title": "Provider",
+            "default": "google"
+          },
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "connected",
+              "disconnected",
+              "token_expired"
+            ],
+            "title": "Status"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "scopes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expiresat"
+          },
+          "oauthConfigured": {
+            "type": "boolean",
+            "title": "Oauthconfigured"
+          }
+        },
+        "type": "object",
+        "required": [
+          "connected",
+          "status",
+          "oauthConfigured"
+        ],
+        "title": "GoogleOAuthStatusResponse"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1658,6 +1987,40 @@
           "timestamp"
         ],
         "title": "HealthResponse"
+      },
+      "LiveKitWebhookAckResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "processed",
+              "duplicate",
+              "ignored"
+            ],
+            "title": "Status"
+          },
+          "event": {
+            "type": "string",
+            "title": "Event"
+          },
+          "roomName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roomname"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "event"
+        ],
+        "title": "LiveKitWebhookAckResponse"
       },
       "MeetEventResponse": {
         "properties": {

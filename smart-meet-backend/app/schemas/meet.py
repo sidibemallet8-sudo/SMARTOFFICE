@@ -223,3 +223,29 @@ class DevTokenIssueResponse(CamelModel):
     accessToken: str
     tokenType: Literal["bearer"] = "bearer"
     expiresAt: datetime
+
+
+class GoogleOAuthStartResponse(CamelModel):
+    provider: Literal["google"] = "google"
+    authorizationUrl: str
+    state: str
+    redirectUri: str
+    scopes: list[str]
+    expiresAt: datetime
+
+
+class GoogleOAuthStatusResponse(CamelModel):
+    provider: Literal["google"] = "google"
+    connected: bool
+    status: Literal["connected", "disconnected", "token_expired"]
+    email: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+    expiresAt: datetime | None = None
+    oauthConfigured: bool
+
+
+class LiveKitWebhookAckResponse(CamelModel):
+    status: Literal["processed", "duplicate", "ignored"]
+    event: str
+    roomName: str | None = None
+

@@ -4,6 +4,7 @@ import logging
 import uuid
 
 from fastapi import status
+from livekit import api as livekit_api
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -23,13 +24,20 @@ from app.schemas.meet import (
     AccessRequestResponse,
     CreateAccessRequestPayload,
     CreateMeetRoomRequest,
+    LiveKitWebhookAckResponse,
     MeetEventResponse,
     MeetHistoryItemResponse,
     MeetJoinTokenResponse,
     MeetParticipantResponse,
     MeetRoomResponse,
 )
-from app.services.livekit_service import LiveKitTokenService, build_participant_identity
+from app.services.livekit_service import (
+    LiveKitAdminAdapter,
+    LiveKitSdkAdminAdapter,
+    LiveKitSyncResult,
+    LiveKitTokenService,
+    build_participant_identity,
+)
 from app.services.rbac_service import (
     assert_can_close_room,
     assert_can_create_org_room,
@@ -104,10 +112,16 @@ def _to_event_response(ev: MeetEvent) -> MeetEventResponse:
 
 
 class MeetRoomService:
-    def __init__(self, db: Session, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Session,
+        settings: Settings,
+        livekit_admin: LiveKitAdminAdapter | None = None,
+    ) -> None:
         self._db = db
         self._settings = settings
         self._livekit = LiveKitTokenService(settings)
+        self._livekit_admin = livekit_admin or LiveKitSdkAdminAdapter(settings)
 
     def _record_event(
         self,
@@ -116,6 +130,7 @@ class MeetRoomService:
         actor_user_id: str,
         event_type: str,
         session_id: str | None = None,
+        webhook_event_id: str | None = None,
         payload: dict | None = None,
     ) -> None:
         ev = MeetEvent(
@@ -123,6 +138,7 @@ class MeetRoomService:
             session_id=session_id,
             actor_user_id=actor_user_id,
             event_type=event_type,
+            webhook_event_id=webhook_event_id,
             payload_json=payload or {},
         )
         self._db.add(ev)
@@ -576,7 +592,7 @@ class MeetRoomService:
         self._db.refresh(req)
         return _to_access_request_response(req)
 
-    def close_room(
+    async def close_room(
         self,
         *,
         room: MeetRoom,
@@ -586,6 +602,10 @@ class MeetRoomService:
         assert_can_close_room(room, user, membership)
         if room.status == "ended":
             return _to_room_response(room)
+
+        sync_result: LiveKitSyncResult | None = None
+        if room.engine_mode == "livekit":
+            sync_result = await self._livekit_admin.delete_room(room.sfu_room_name)
 
         now = utc_now()
         room.status = "ended"
@@ -615,12 +635,17 @@ class MeetRoomService:
             room_id=room.id,
             actor_user_id=user.user_id,
             event_type="room_closed",
+            payload={
+                "livekitSynced": sync_result.synced if sync_result else False,
+                "livekitAlreadyAbsent": sync_result.already_absent if sync_result else False,
+                "livekitDetail": sync_result.detail if sync_result else "not_livekit",
+            },
         )
         self._db.commit()
         self._db.refresh(room)
         return _to_room_response(room)
 
-    def leave_room(
+    async def leave_room(
         self,
         *,
         room: MeetRoom,
@@ -638,16 +663,223 @@ class MeetRoomService:
                 "Participant non enregistré dans cette salle.",
             )
 
+        sync_result: LiveKitSyncResult | None = None
+        if room.engine_mode == "livekit" and participant.is_active:
+            sync_result = await self._livekit_admin.remove_participant(
+                room.sfu_room_name,
+                participant.livekit_identity,
+            )
+
         participant.is_active = False
         participant.left_at = utc_now()
         self._record_event(
             room_id=room.id,
             actor_user_id=user.user_id,
             event_type="participant_left",
+            payload={
+                "livekitIdentity": participant.livekit_identity,
+                "livekitSynced": sync_result.synced if sync_result else False,
+                "livekitAlreadyAbsent": sync_result.already_absent if sync_result else False,
+                "livekitDetail": sync_result.detail if sync_result else "not_active_or_not_livekit",
+            },
         )
         self._db.commit()
         self._db.refresh(participant)
         return _to_participant_response(participant)
+
+    def sync_livekit_webhook_event(
+        self,
+        event: livekit_api.WebhookEvent,
+    ) -> LiveKitWebhookAckResponse:
+        event_id = (event.id or "").strip() or None
+        event_name = (event.event or "").strip()
+        sfu_room_name = (event.room.name or "").strip() if event.HasField("room") else None
+
+        if event_id:
+            existing = self._db.scalar(
+                select(MeetEvent).where(MeetEvent.webhook_event_id == event_id)
+            )
+            if existing is not None:
+                return LiveKitWebhookAckResponse(
+                    status="duplicate",
+                    event=event_name or "unknown",
+                    roomName=sfu_room_name,
+                )
+
+        if not sfu_room_name:
+            return LiveKitWebhookAckResponse(
+                status="ignored",
+                event=event_name or "unknown",
+                roomName=None,
+            )
+
+        room = self._db.scalar(
+            select(MeetRoom).where(MeetRoom.sfu_room_name == sfu_room_name)
+        )
+        if room is None:
+            return LiveKitWebhookAckResponse(
+                status="ignored",
+                event=event_name or "unknown",
+                roomName=sfu_room_name,
+            )
+
+        now = utc_now()
+        participant_identity = (
+            (event.participant.identity or "").strip()
+            if event.HasField("participant")
+            else ""
+        )
+        actor_id = participant_identity or "livekit_sfu"
+        active_session = self._db.scalar(
+            select(MeetSession).where(
+                MeetSession.room_id == room.id,
+                MeetSession.status == "active",
+            )
+        )
+
+        if event_name == "room_started":
+            if room.status == "scheduled":
+                room.status = "ready"
+            if active_session is None:
+                active_session = MeetSession(
+                    room_id=room.id,
+                    sfu_room_name=room.sfu_room_name,
+                    provider="livekit",
+                    started_by_user_id=room.host_user_id,
+                    status="active",
+                    peak_participants=1,
+                    metadata_json={"scope": room.scope, "source": "livekit_webhook"},
+                    started_at=now,
+                )
+                self._db.add(active_session)
+                self._db.flush()
+            self._record_event(
+                room_id=room.id,
+                session_id=active_session.id,
+                actor_user_id=actor_id,
+                event_type="sfu_room_started",
+                webhook_event_id=event_id,
+                payload={"sfuRoomName": sfu_room_name},
+            )
+            self._db.commit()
+            return LiveKitWebhookAckResponse(
+                status="processed",
+                event=event_name,
+                roomName=sfu_room_name,
+            )
+
+        if event_name == "room_finished":
+            if active_session is not None:
+                active_session.status = "ended"
+                active_session.ended_at = now
+            remaining_active = self._db.scalars(
+                select(MeetParticipant).where(
+                    MeetParticipant.room_id == room.id,
+                    MeetParticipant.is_active.is_(True),
+                )
+            ).all()
+            for part in remaining_active:
+                part.is_active = False
+                part.left_at = now
+            self._record_event(
+                room_id=room.id,
+                session_id=active_session.id if active_session else None,
+                actor_user_id=actor_id,
+                event_type="sfu_room_finished",
+                webhook_event_id=event_id,
+                payload={"sfuRoomName": sfu_room_name},
+            )
+            self._db.commit()
+            return LiveKitWebhookAckResponse(
+                status="processed",
+                event=event_name,
+                roomName=sfu_room_name,
+            )
+
+        if event_name == "participant_joined" and participant_identity:
+            participant = self._db.scalar(
+                select(MeetParticipant).where(
+                    MeetParticipant.room_id == room.id,
+                    MeetParticipant.livekit_identity == participant_identity,
+                )
+            )
+            if participant is not None:
+                participant.is_active = True
+                participant.joined_at = participant.joined_at or now
+                participant.left_at = None
+                self._db.flush()
+                if active_session is not None:
+                    active_count = self._db.scalar(
+                        select(func.count(MeetParticipant.id)).where(
+                            MeetParticipant.room_id == room.id,
+                            MeetParticipant.is_active.is_(True),
+                        )
+                    ) or 1
+                    active_session.peak_participants = max(
+                        active_session.peak_participants,
+                        int(active_count),
+                    )
+            self._record_event(
+                room_id=room.id,
+                session_id=active_session.id if active_session else None,
+                actor_user_id=actor_id,
+                event_type="sfu_participant_joined",
+                webhook_event_id=event_id,
+                payload={"livekitIdentity": participant_identity},
+            )
+            self._db.commit()
+            return LiveKitWebhookAckResponse(
+                status="processed",
+                event=event_name,
+                roomName=sfu_room_name,
+            )
+
+        if event_name == "participant_left" and participant_identity:
+            participant = self._db.scalar(
+                select(MeetParticipant).where(
+                    MeetParticipant.room_id == room.id,
+                    MeetParticipant.livekit_identity == participant_identity,
+                )
+            )
+            if participant is not None:
+                participant.is_active = False
+                participant.left_at = now
+            self._record_event(
+                room_id=room.id,
+                session_id=active_session.id if active_session else None,
+                actor_user_id=actor_id,
+                event_type="sfu_participant_left",
+                webhook_event_id=event_id,
+                payload={"livekitIdentity": participant_identity},
+            )
+            self._db.commit()
+            return LiveKitWebhookAckResponse(
+                status="processed",
+                event=event_name,
+                roomName=sfu_room_name,
+            )
+
+        if event_name in {"track_published", "track_unpublished"}:
+            self._record_event(
+                room_id=room.id,
+                session_id=active_session.id if active_session else None,
+                actor_user_id=actor_id,
+                event_type=f"sfu_{event_name}",
+                webhook_event_id=event_id,
+                payload={"livekitIdentity": participant_identity},
+            )
+            self._db.commit()
+            return LiveKitWebhookAckResponse(
+                status="processed",
+                event=event_name,
+                roomName=sfu_room_name,
+            )
+
+        return LiveKitWebhookAckResponse(
+            status="ignored",
+            event=event_name or "unknown",
+            roomName=sfu_room_name,
+        )
 
     def list_participants(self, *, room: MeetRoom) -> list[MeetParticipantResponse]:
         stmt = (

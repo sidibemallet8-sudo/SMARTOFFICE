@@ -1,6 +1,6 @@
 # Guide d'intégration dans le backend SMARTOFFICE (Salif)
 
-Ce document décrit comment brancher le microservice autonome `smart-meet-backend` sur l'authentification centrale et la base PostgreSQL principale de SMARTOFFICE sans casser les contrats frontend déjà intégrés dans `src/services/api/meetService.ts`.
+Ce document décrit comment brancher le microservice autonome `smart-meet-backend` sur l'authentification centrale et la base PostgreSQL principale de SMARTOFFICE tout en restant compatible avec les contrats frontend existants (`src/services/api/config.ts`, `src/services/api/meetService.ts`) et sans exiger d'en-tête `X-Google-Access-Token`.
 
 ## 1. Branchement de l'authentification centrale SMARTOFFICE
 
@@ -10,38 +10,60 @@ Deux options compatibles sans modifier les routes Meet :
 Configurer les variables suivantes dans l'environnement de production :
 - `AUTH_MODE=central_jwt`
 - `ALLOW_DEV_AUTH=false`
-- `SMARTOFFICE_JWT_SECRET` (pour HS256) ou `SMARTOFFICE_JWT_PUBLIC_KEY` (pour RS256)
-- `SMARTOFFICE_JWT_ISSUER=smartoffice-backend`
-- `SMARTOFFICE_JWT_AUDIENCE=smartoffice-clients`
+- `SMARTOFFICE_JWT_ALGORITHM` (`HS256`, `RS256` ou `ES256` ; `NONE` interdit)
+- `SMARTOFFICE_JWT_SECRET` (pour `HS256`) ou `SMARTOFFICE_JWT_PUBLIC_KEY` (pour `RS256`/`ES256`)
+- `SMARTOFFICE_JWT_ISSUER=smartoffice-backend` (supporte plusieurs émetteurs séparés par virgule)
+- `SMARTOFFICE_JWT_AUDIENCE=smartoffice-clients` (supporte plusieurs audiences séparées par virgule)
+- `SMARTOFFICE_JWT_LEEWAY_SECONDS=10`
 
-Claims JWT reconnus nativement par `SmartOfficeJwtAuthProvider` (`app/auth/smartoffice_jwt.py`) :
-- `sub` : ID utilisateur SMARTOFFICE
-- `name` (ou `first_name` + `last_name` / `email`)
-- `organizations` : liste `[{"id": "...", "role": "director", "departmentId": "..."}]` ou dictionnaire `{"org_id": {"role": "...", "departmentId": "..."}}`, ou couple plat `organization_id` + `role` + `department_id`.
+Claims JWT attendus et validés strictement par `SmartOfficeJwtAuthProvider` (`app/auth/smartoffice_jwt.py`) :
+- `sub` : chaîne non vide (ID utilisateur SMARTOFFICE), `exp` obligatoire ; si `token_type`/`type`/`tokenUse` est présent, seules les valeurs d'accès (`access`, `access_token`, `bearer`, `jwt`) sont acceptées (les jetons `refresh` sont rejetés en `401`).
+- `name` (ou `first_name` + `last_name` / `email`).
+- Adhésions organisationnelles (l'un des formats suivants, sans rôle inconnu ni contradiction) :
+  - `organizations` ou `memberships` : liste `[{"id": "...", "role": "director", "departmentId": "...", "status": "active", "is_active": true}]` ou dictionnaire `{"org_id": {"role": "...", ...}}`
+  - `org_roles` : dictionnaire `{"org_id": "director"}`
+  - couple plat `organization_id` (ou `organizationId` / `org_id`) + `role` + `department_id` optionnel.
+  - Les entrées dont `is_active=false` ou `status` vaut `pending`/`suspended`/`revoked`/`disabled`/`rejected`/`inactive` sont explicitement exclues (`HTTP 403` sur les routes `/organizations/{org_id}/meet/*`).
 
 ### Option B — Implémentation directe de `AuthContextProvider`
-Sous-classer `AuthContextProvider` (`app/auth/interfaces.py`) pour interroger directement les tables `smartoffice.utilisateurs` et `smartoffice.organization_members`, puis surcharger la dépendance FastAPI :
+Sous-classer `AuthContextProvider` (`app/auth/interfaces.py`) pour interroger directement les tables `smartoffice.utilisateurs` et `smartoffice.organization_members` (vérification temps réel des révocations/rôles en base), puis surcharger la dépendance FastAPI :
 
 ```python
 from app.auth.dependencies import get_auth_provider
 app.dependency_overrides[get_auth_provider] = lambda: SalifSqlAuthContextProvider(session)
 ```
 
-## 2. Correspondance des tables SQL avec `docs/migrations/005_smart_meet_and_mail.sql`
+## 2. Configuration Google Meet OAuth côté serveur
+
+Le frontend SMARTOFFICE n'envoie que `Authorization: Bearer <SMARTOFFICE_JWT>` (via `apiClient.ts`) sans header `X-Google-Access-Token`.
+Pour activer `POST /me/meet/google` et `POST /organizations/{org_id}/meet/google` :
+1. Définir dans `.env` serveur :
+   - `GOOGLE_CALENDAR_API_ENABLED=true`
+   - `GOOGLE_OAUTH_CLIENT_ID` & `GOOGLE_OAUTH_CLIENT_SECRET`
+   - `GOOGLE_OAUTH_REDIRECT_URI` (ex. `https://api.smartoffice.local/me/meet/oauth/google/callback`)
+   - `FRONTEND_OAUTH_RETURN_URL` (ex. `https://app.smartoffice.local/meet`)
+   - `MEET_OAUTH_ENCRYPTION_KEY` (clé Fernet Base64 ou secret >= 32 caractères, obligatoire en production)
+2. Flux frontend -> backend :
+   - Vérifier l'état via `GET /me/meet/oauth/google/status`
+   - Initier la connexion via `GET /me/meet/oauth/google/start` puis rediriger vers `authorizationUrl`
+   - Si `POST .../meet/google` retourne `HTTP 412`, inviter l'utilisateur à connecter son compte Google via `/me/meet/oauth/google/start` (la session SMARTOFFICE reste valide).
+
+## 3. Configuration LiveKit SFU & Webhook
+
+- Configurer `LIVEKIT_URL=wss://octa-nmxvt0o4.livekit.cloud`, `LIVEKIT_API_KEY` et `LIVEKIT_API_SECRET`.
+- Dans la console LiveKit Cloud (`octa-nmxvt0o4`), déclarer le webhook vers `POST https://<backend-public>/webhooks/livekit` afin de synchroniser en temps réel `room_started`, `room_finished`, `participant_joined` et `participant_left`.
+- `leave_room` et `close_room` appellent directement l'API serveur LiveKit (`remove_participant` / `delete_room`) avant validation en base.
+
+## 4. Correspondance des tables SQL (Migrations `0001` + `0002`)
 
 | Table autonome (`smart-meet-backend`) | Équivalent prévu (`005_smart_meet_and_mail.sql`) | Remarques d'intégration |
 |---|---|---|
 | `meet_rooms` | `smartoffice.meetings` | Colonnes alignées (`workspace_key`, `organization_id`, `host_user_id`, `security_level`, `invited_member_ids`, `sfu_room_name`, `sfu_provider`, `engine_mode`, `external_meet_url`). |
 | `meet_participants` | `smartoffice.meeting_participants` | Ajoute `org_role`, `livekit_identity`, `is_active` et contraintes d'unicité `(room_id, user_id)` / `(room_id, livekit_identity)`. |
-| `meet_access_requests` | `smartoffice.meeting_access_requests` | Contrat 100% aligné avec `SmartMeetAccessRequest` (`status`, `requester_role`, `decided_by`, `requested_at`, `decided_at`). |
-| `meet_sessions` | *(nouveau suivi SFU)* | Suivi de cycle de vie des sessions LiveKit (`active`/`ended`, `peak_participants`). |
-| `meet_events` | *(audit Meet)* | Journal horodaté (`room_created`, `token_issued`, `access_approved`, `room_closed`, etc.). |
+| `meet_access_requests` | `smartoffice.meeting_access_requests` | Contrat aligné avec `SmartMeetAccessRequest`. |
+| `meet_sessions` | *(suivi SFU)* | Suivi de cycle de vie des sessions LiveKit (`active`/`ended`, `peak_participants`). |
+| `meet_events` | *(audit + dédup webhook)* | Ajoute `webhook_event_id` unique (`0002`) pour l'idempotence des webhooks LiveKit. |
+| `meet_oauth_states` | *(OAuth PKCE CSRF)* | Ajoutée en `0002` pour sécuriser les échanges `state` + `code_verifier` à usage unique. |
+| `meet_oauth_connections` | *(coffre OAuth chiffré)* | Ajoutée en `0002` pour persister `access_token_encrypted` et `refresh_token_encrypted` par utilisateur. |
 
-*Note sur les clés étrangères* : dans le module autonome, `organization_id`, `host_user_id`, `user_id`, `requester_user_id` sont stockés en `VARCHAR(120)` afin d'accepter à la fois des UUIDs et des identifiants string sans créer de table concurrente `users`/`organizations`. Lors de la fusion dans le schéma `smartoffice.*`, Salif peut ajouter des FK vers `smartoffice.organizations(id)` et `smartoffice.utilisateurs(id)` selon le type retenu (`UUID`).
-
-## 3. Montage direct des routeurs dans l'application FastAPI principale
-
-Si Salif souhaite fusionner le module dans son monolithe FastAPI au lieu de le déployer en microservice séparé :
-1. Importer `solo_meet.router` et `org_meet.router` depuis `app/api/routes/`.
-2. Fournir sa propre dépendance `get_current_user` / `require_org_membership` et sa session SQLAlchemy `get_db`.
-3. Conserver intactes les signatures exactes des routes `/me/meet/*` et `/organizations/{org_id}/meet/*` attendues par `src/services/api/config.ts`.
+*Note sur les clés étrangères* : `organization_id`, `host_user_id`, `user_id`, `requester_user_id` restent en `VARCHAR(120)` dans le service autonome pour compatibilité UUID/string ; lors de la fusion dans `smartoffice.*`, Salif peut ajouter les clés étrangères vers `smartoffice.organizations(id)` et `smartoffice.utilisateurs(id)`.

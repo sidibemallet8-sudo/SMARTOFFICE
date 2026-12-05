@@ -27,10 +27,22 @@ def test_alembic_upgrade_and_downgrade_cycle(tmp_path: Path) -> None:
         "meet_access_requests",
         "meet_sessions",
         "meet_events",
+        "meet_oauth_states",
+        "meet_oauth_connections",
         "alembic_version",
     }
     assert expected.issubset(tables)
+    event_columns = {col["name"] for col in inspector.get_columns("meet_events")}
+    assert "webhook_event_id" in event_columns
     engine.dispose()
+
+    command.downgrade(alembic_cfg, "20261205_0001")
+    engine_mid = create_engine(db_url)
+    mid_tables = set(inspect(engine_mid).get_table_names())
+    assert "meet_oauth_states" not in mid_tables
+    assert "meet_oauth_connections" not in mid_tables
+    assert "meet_rooms" in mid_tables
+    engine_mid.dispose()
 
     command.downgrade(alembic_cfg, "base")
 

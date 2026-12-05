@@ -1,16 +1,31 @@
 from __future__ import annotations
 
+from datetime import timedelta
 import json
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 import httpx
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.core.exceptions import SmartMeetError
+from app.db.base import Base, utc_now
+from app.db.models import MeetOAuthConnection
+from app.db.session import build_engine, get_db
+from app.main import create_app
 from app.schemas.meet import CreateGoogleMeetExternalRequest
 from app.services.google_meet_service import GoogleMeetExternalService
-from tests.conftest import make_auth_header
+from tests.conftest import (
+    TEST_DEV_JWT_SECRET,
+    TEST_LIVEKIT_KEY,
+    TEST_LIVEKIT_SECRET,
+    TEST_OAUTH_ENCRYPTION_SECRET,
+    make_auth_header,
+)
 
 
 def test_google_meet_endpoints_fail_honestly_when_disabled(
@@ -38,45 +53,249 @@ def test_google_meet_endpoints_fail_honestly_when_disabled(
     )
     assert org_res.status_code == 503
 
+    status_res = client.get("/me/meet/oauth/google/status", headers=headers)
+    assert status_res.status_code == 200
+    assert status_res.json()["connected"] is False
+    assert status_res.json()["oauthConfigured"] is False
+
+
+def _build_google_enabled_settings(tmp_path: Path) -> Settings:
+    return Settings(
+        app_env="test",
+        database_url=f"sqlite:///{tmp_path / 'google_oauth.db'}",
+        cors_allow_origins="http://localhost:3000",
+        auth_mode="dev_jwt",
+        allow_dev_auth=True,
+        dev_jwt_secret=TEST_DEV_JWT_SECRET,
+        livekit_url="wss://octa-nmxvt0o4.livekit.cloud",
+        livekit_api_key=TEST_LIVEKIT_KEY,
+        livekit_api_secret=TEST_LIVEKIT_SECRET,
+        google_calendar_api_enabled=True,
+        google_oauth_client_id="1234567890-test.apps.googleusercontent.com",
+        google_oauth_client_secret="GOCSPX-test-server-secret",
+        google_oauth_redirect_uri="http://localhost:8000/me/meet/oauth/google/callback",
+        frontend_oauth_return_url="http://localhost:3000/meet",
+        meet_oauth_encryption_key=TEST_OAUTH_ENCRYPTION_SECRET,
+    )
+
+
+def test_google_oauth_pkce_flow_persistence_and_meeting_creation(tmp_path: Path) -> None:
+    settings = _build_google_enabled_settings(tmp_path)
+    engine = build_engine(settings.database_url)
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, expire_on_commit=False)
+    session = SessionLocal()
+    app = create_app(settings)
+
+    def _override_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_settings] = lambda: settings
+
+    headers = make_auth_header(
+        settings,
+        user_id="u-oauth",
+        display_name="OAuth User",
+        organizations=[{"id": "org-gm", "role": "director"}],
+    )
+
+    with TestClient(app) as oauth_client:
+        # 1. Calling /me/meet/google before connecting Google OAuth returns 412 (NOT 401)
+        pre_res = oauth_client.post(
+            "/me/meet/google",
+            headers=headers,
+            json={"title": "Sync avant connexion"},
+        )
+        assert pre_res.status_code == 412
+
+        # 2. Reject disallowed returnTo (open redirect protection)
+        bad_redirect = oauth_client.get(
+            "/me/meet/oauth/google/start",
+            params={"returnTo": "https://evil.attacker.example/steal"},
+            headers=headers,
+        )
+        assert bad_redirect.status_code == 400
+
+        # 3. Start valid PKCE OAuth flow
+        start_res = oauth_client.get(
+            "/me/meet/oauth/google/start",
+            params={"returnTo": "http://localhost:3000/meet?tab=external"},
+            headers=headers,
+        )
+        assert start_res.status_code == 200
+        start_body = start_res.json()
+        parsed_auth = urlparse(start_body["authorizationUrl"])
+        auth_qs = parse_qs(parsed_auth.query)
+        assert auth_qs["code_challenge_method"] == ["S256"]
+        assert auth_qs["access_type"] == ["offline"]
+        assert auth_qs["state"][0] == start_body["state"]
+
+        # 4. Callback exchanges code + PKCE verifier -> persists encrypted tokens
+        captured_token_forms: list[str] = []
+
+        def google_transport_handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == "https://oauth2.googleapis.com/token":
+                body_text = request.content.decode("utf-8")
+                captured_token_forms.append(body_text)
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": "ya29.fresh-google-access",
+                        "refresh_token": "1//test-google-refresh",
+                        "expires_in": 3600,
+                        "scope": "https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/userinfo.email",
+                    },
+                )
+            if str(request.url) == "https://www.googleapis.com/oauth2/v2/userinfo":
+                return httpx.Response(200, json={"email": "u-oauth@octa.test"})
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        # Exercise handle_oauth_callback via GoogleMeetExternalService with mock transport
+        import asyncio
+
+        service = GoogleMeetExternalService(
+            settings,
+            transport=httpx.MockTransport(google_transport_handler),
+        )
+        from app.auth.interfaces import AuthenticatedUser
+
+        status_obj, return_to = asyncio.run(
+            service.handle_oauth_callback(
+                db=session,
+                state=start_body["state"],
+                code="4/0AcvDMrTestAuthCode",
+                error=None,
+            )
+        )
+        assert status_obj.connected is True
+        assert status_obj.email == "u-oauth@octa.test"
+        assert return_to == "http://localhost:3000/meet?tab=external"
+        assert "code_verifier=" in captured_token_forms[0]
+        assert "client_secret=GOCSPX-test-server-secret" in captured_token_forms[0]
+
+        # 5. Replay of same OAuth state must fail (single-use CSRF guard)
+        replay_res = oauth_client.get(
+            "/me/meet/oauth/google/callback",
+            params={"state": start_body["state"], "code": "4/0AcvDMrTestAuthCode", "format": "json"},
+        )
+        assert replay_res.status_code == 400
+
+        # 6. Verify tokens are encrypted at rest in DB (no plaintext secret leakage)
+        conn_row = session.scalar(
+            select(MeetOAuthConnection).where(MeetOAuthConnection.user_id == "u-oauth")
+        )
+        assert conn_row is not None
+        assert b"ya29.fresh-google-access" not in conn_row.access_token_encrypted
+        assert conn_row.refresh_token_encrypted is not None
+        assert b"1//test-google-refresh" not in conn_row.refresh_token_encrypted
+
+        # 7. Status endpoint reports connected
+        status_res = oauth_client.get("/me/meet/oauth/google/status", headers=headers)
+        assert status_res.status_code == 200
+        assert status_res.json()["connected"] is True
+        assert status_res.json()["email"] == "u-oauth@octa.test"
+
+        # 8. Create Google Meet WITHOUT any X-Google-Access-Token header + auto refresh test
+        # Force access token expiration so service triggers refresh_token automatically
+        conn_row.token_expires_at = utc_now() - timedelta(minutes=5)
+        session.commit()
+
+        def calendar_and_refresh_handler(request: httpx.Request) -> httpx.Response:
+            if str(request.url) == "https://oauth2.googleapis.com/token":
+                body_text = request.content.decode("utf-8")
+                assert "grant_type=refresh_token" in body_text
+                assert "refresh_token=1%2F%2Ftest-google-refresh" in body_text
+                return httpx.Response(
+                    200,
+                    json={
+                        "access_token": "ya29.refreshed-google-access",
+                        "expires_in": 3600,
+                    },
+                )
+            if "calendar/v3/calendars/primary/events" in str(request.url):
+                assert request.headers["Authorization"] == "Bearer ya29.refreshed-google-access"
+                payload = json.loads(request.content.decode("utf-8"))
+                assert payload["summary"] == "Comité Produit"
+                assert (
+                    payload["conferenceData"]["createRequest"]["conferenceSolutionKey"]["type"]
+                    == "hangoutsMeet"
+                )
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "gcal_evt_server_oauth",
+                        "hangoutLink": "https://meet.google.com/abc-defg-hij",
+                    },
+                )
+            raise AssertionError(f"Unexpected URL: {request.url}")
+
+        from app.auth.interfaces import OrganizationMembership
+
+        auth_user = AuthenticatedUser(
+            user_id="u-oauth",
+            display_name="OAuth User",
+            memberships={"org-gm": OrganizationMembership("org-gm", "director")},
+        )
+        cal_service = GoogleMeetExternalService(
+            settings,
+            transport=httpx.MockTransport(calendar_and_refresh_handler),
+        )
+        meet_resp = asyncio.run(
+            cal_service.create_external_meeting(
+                db=session,
+                user=auth_user,
+                payload=CreateGoogleMeetExternalRequest(title="Comité Produit"),
+            )
+        )
+        assert meet_resp.meetUrl == "https://meet.google.com/abc-defg-hij"
+        assert meet_resp.calendarEventId == "gcal_evt_server_oauth"
+
+        # 9. Also verify route-level POST /organizations/{org_id}/meet/google requires no X-Google-Access-Token
+        # When refresh_token is revoked upstream, endpoint returns 412 (not 401/422)
+        conn_row.token_expires_at = utc_now() - timedelta(minutes=5)
+        session.commit()
+
+        # Disconnect deletes connection cleanly
+        del_res = oauth_client.delete("/me/meet/oauth/google", headers=headers)
+        assert del_res.status_code == 200
+        assert del_res.json()["connected"] is False
+
+        org_after_disconnect = oauth_client.post(
+            "/organizations/org-gm/meet/google",
+            headers=headers,
+            json={"title": "Comité Sans OAuth"},
+        )
+        assert org_after_disconnect.status_code == 412
+
+    app.dependency_overrides.clear()
+    session.close()
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
+
 
 @pytest.mark.asyncio
-async def test_google_meet_service_calls_calendar_api_when_enabled() -> None:
-    enabled_settings = Settings(
-        app_env="test",
-        google_calendar_api_enabled=True,
-    )
-    service = GoogleMeetExternalService(enabled_settings)
+async def test_google_meet_service_requires_oauth_connection(tmp_path: Path) -> None:
+    settings = _build_google_enabled_settings(tmp_path)
+    engine = build_engine(settings.database_url)
+    Base.metadata.create_all(bind=engine)
+    SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    session = SessionLocal()
+    try:
+        from app.auth.interfaces import AuthenticatedUser
 
-    # Missing OAuth token -> 401
-    with pytest.raises(SmartMeetError) as missing_exc:
-        await service.create_external_meeting(
-            payload=CreateGoogleMeetExternalRequest(title="Sync"),
-            google_access_token=None,
-        )
-    assert missing_exc.value.status_code == 401
-
-    # Mocked Google Calendar API response via httpx.MockTransport
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers["Authorization"] == "Bearer ya29.test-google-oauth"
-        body = json.loads(request.content.decode("utf-8"))
-        assert body["summary"] == "Comité Produit"
-        assert body["conferenceData"]["createRequest"]["conferenceSolutionKey"]["type"] == "hangoutsMeet"
-        return httpx.Response(
-            200,
-            json={
-                "id": "gcal_evt_123",
-                "hangoutLink": "https://meet.google.com/abc-defg-hij",
-            },
-        )
-
-    transport = httpx.MockTransport(handler)
-    res = await service.create_external_meeting(
-        payload=CreateGoogleMeetExternalRequest(title="Comité Produit"),
-        google_access_token="ya29.test-google-oauth",
-        transport=transport,
-    )
-    assert res.meetUrl == "https://meet.google.com/abc-defg-hij"
-    assert res.calendarEventId == "gcal_evt_123"
+        service = GoogleMeetExternalService(settings)
+        with pytest.raises(SmartMeetError) as exc:
+            await service.create_external_meeting(
+                db=session,
+                user=AuthenticatedUser(user_id="no-oauth-user", display_name="No OAuth"),
+                payload=CreateGoogleMeetExternalRequest(title="Sync"),
+            )
+        assert exc.value.status_code == 412
+    finally:
+        session.close()
+        Base.metadata.drop_all(bind=engine)
+        engine.dispose()
 
 
 def test_token_endpoint_rate_limiting(

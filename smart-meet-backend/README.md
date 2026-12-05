@@ -11,12 +11,16 @@ Service backend autonome pour **SMARTOFFICE SMART MEET** (LiveKit SFU & Google M
     - `POST /me/meet/rooms`
     - `GET /me/meet/rooms/{room_id}`
     - `POST /me/meet/rooms/{room_id}/token`
-    - `POST /me/meet/rooms/{room_id}/close`
+    - `POST /me/meet/rooms/{room_id}/close` *(synchronisé avec `LiveKitAPI.room.delete_room`)*
     - `GET /me/meet/rooms/{room_id}/participants`
-    - `POST /me/meet/rooms/{room_id}/participants/leave`
+    - `POST /me/meet/rooms/{room_id}/participants/leave` *(synchronisé avec `LiveKitAPI.room.remove_participant`)*
     - `GET /me/meet/rooms/{room_id}/events`
     - `GET /me/meet/history`
-    - `POST /me/meet/google`
+    - `GET /me/meet/oauth/google/start` *(flux PKCE côté serveur)*
+    - `GET /me/meet/oauth/google/callback`
+    - `GET /me/meet/oauth/google/status`
+    - `DELETE /me/meet/oauth/google`
+    - `POST /me/meet/google` *(utilise le coffre OAuth chiffré côté serveur sans header `X-Google-Access-Token`)*
   - **Mode Organisation** :
     - `GET /organizations/{org_id}/meet/rooms`
     - `POST /organizations/{org_id}/meet/rooms`
@@ -25,12 +29,14 @@ Service backend autonome pour **SMARTOFFICE SMART MEET** (LiveKit SFU & Google M
     - `POST /organizations/{org_id}/meet/rooms/{room_id}/access-requests`
     - `GET /organizations/{org_id}/meet/rooms/{room_id}/access-requests`
     - `POST /organizations/{org_id}/meet/rooms/{room_id}/access-requests/{request_id}`
-    - `POST /organizations/{org_id}/meet/rooms/{room_id}/close`
+    - `POST /organizations/{org_id}/meet/rooms/{room_id}/close` *(synchronisé avec `LiveKitAPI.room.delete_room`)*
     - `GET /organizations/{org_id}/meet/rooms/{room_id}/participants`
-    - `POST /organizations/{org_id}/meet/rooms/{room_id}/participants/leave`
+    - `POST /organizations/{org_id}/meet/rooms/{room_id}/participants/leave` *(synchronisé avec `LiveKitAPI.room.remove_participant`)*
     - `GET /organizations/{org_id}/meet/rooms/{room_id}/events`
     - `GET /organizations/{org_id}/meet/history`
-    - `POST /organizations/{org_id}/meet/google`
+    - `POST /organizations/{org_id}/meet/google` *(utilise le coffre OAuth chiffré côté serveur sans header `X-Google-Access-Token`)*
+  - **Webhooks SFU** :
+    - `POST /webhooks/livekit` *(vérifié via `livekit.api.WebhookReceiver`, déduplication par `webhook_event_id`)*
   - **Santé** : `GET /`, `GET /health`, `GET /health/database`
 
 ## 2. Configuration
@@ -46,8 +52,9 @@ Variables principales :
 - `LIVEKIT_URL` : `wss://octa-nmxvt0o4.livekit.cloud`
 - `LIVEKIT_API_KEY` & `LIVEKIT_API_SECRET` : clés serveur LiveKit Cloud OCTA (jamais exposées côté frontend ni dans les logs)
 - `LIVEKIT_TOKEN_TTL_SECONDS` : durée de vie courte des jetons LiveKit (par défaut `900` s)
+- `GOOGLE_CALENDAR_API_ENABLED`, `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_REDIRECT_URI`, `FRONTEND_OAUTH_RETURN_URL`, `MEET_OAUTH_ENCRYPTION_KEY` : configuration OAuth Google serveur et chiffrement Fernet
 - `TURN_URLS` & `TURN_SECRET` : relais média optionnel
-- `AUTH_MODE` : `dev_jwt` (test autonome) ou `central_jwt` (production SMARTOFFICE)
+- `AUTH_MODE` : `dev_jwt` (test autonome) ou `central_jwt` (production SMARTOFFICE, validation stricte des claims `sub`, rôles et statuts d'adhésion)
 - `CORS_ALLOW_ORIGINS` : origines frontend autorisées (jamais `*` en production)
 
 ## 3. Démarrage local (Python 3.11)
